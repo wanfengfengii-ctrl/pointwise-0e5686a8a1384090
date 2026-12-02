@@ -1,5 +1,6 @@
 from recording.comparison import texts_match
 from recording.progress import get_progress
+from recording.status import retirement_status
 from recording.takes import read_take
 from source.database import BusinessError
 
@@ -27,13 +28,23 @@ def confirm_retake(db, batch_id, item_id, take_id):
     if not texts_match(expected['text'], candidate['text']):
         raise BusinessError(422, 'retake_text_mismatch')
     if item_id in progress['eligible_originals']:
-        raise BusinessError(409, 'item_not_pending')
+        original = progress['eligible_originals'][item_id]
+        if retirement_status(db, batch_id, original['take_id']) != 'retired':
+            raise BusinessError(409, 'item_not_pending')
     if any(take['take_id'] == take_id for take in progress['first_takes']):
         raise BusinessError(422, 'retake_is_first_reading')
-    if db.execute('''
-        SELECT 1 FROM retake_reviews WHERE batch_id = ? AND item_id = ?
-    ''', (batch_id, item_id)).fetchone():
-        raise BusinessError(409, 'retake_already_confirmed')
+    existing = db.execute('''
+        SELECT take_id FROM retake_reviews WHERE batch_id = ? AND item_id = ?
+    ''', (batch_id, item_id)).fetchone()
+    if existing is not None:
+        if candidate['take_id'] == existing['take_id']:
+            raise BusinessError(409, 'retake_already_confirmed')
+        if retirement_status(db, batch_id, existing['take_id']) != 'retired':
+            raise BusinessError(409, 'retake_already_confirmed')
+        db.execute('''
+            UPDATE retake_reviews SET take_id = ? WHERE batch_id = ? AND item_id = ?
+        ''', (candidate['take_id'], batch_id, item_id))
+        return {'batch_id': batch_id, 'proof_id': progress['proof_id'], 'item_id': item_id, 'take': candidate}
 
     db.execute('INSERT INTO retake_reviews (batch_id, item_id, take_id) VALUES (?, ?, ?)', (batch_id, item_id, take_id))
     return {'batch_id': batch_id, 'proof_id': progress['proof_id'], 'item_id': item_id, 'take': candidate}

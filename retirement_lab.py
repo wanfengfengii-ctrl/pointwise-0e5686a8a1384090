@@ -221,5 +221,47 @@ def smoke():
                           "receipts": [first["receipt"], second["receipt"]]}, ensure_ascii=False))
 
 
+def smoke_controlled():
+    with desks() as (recording, signing):
+        proof = create_one_item(recording)
+        item, = proof["items"]
+        status, batch = recording.relay.request(
+            "POST", "/controlled-batches", {"batch_id": "B", "proof_id": proof["proof_id"]})
+        assert status == 201, batch
+        status, take = recording.relay.request("POST", "/readings", {
+            "batch_id": "B", "proof_id": proof["proof_id"],
+            "item_id": item["item_id"], "text": item["text"],
+        })
+        assert status == 201, take
+        status, draft = signing.relay.request(
+            "POST", "/controlled-handoffs", {"draft_id": "D1", "batch_id": "B"})
+        assert status == 201, draft
+        assert draft["items"][0]["adopted_from"]["take_id"] == take["take_id"]
+        recording.stop()
+        status, issued = signing.relay.request("POST", "/controlled-handoff-actions", {
+            "request_id": "I1", "draft_id": "D1", "action": "issue",
+        })
+        assert status == 201, issued
+        assert issued["items"][0]["adopted_from"]["take_id"] == take["take_id"]
+        recording.start()
+        # Re-sending the same action request delivers the already-established outcome.
+        status, again = signing.relay.request("POST", "/controlled-handoff-actions", {
+            "request_id": "I1", "draft_id": "D1", "action": "issue",
+        })
+        assert status == 201 and again["handoff_id"] == issued["handoff_id"], again
+        signing.stop()
+        status, retired = recording.relay.request(
+            "POST", "/take-retirements", {"request_id": "R1", "batch_id": "B", "take_id": take["take_id"]})
+        assert status == 201, retired
+        signing.start()
+        status, blocked = signing.relay.request(
+            "POST", "/controlled-handoffs", {"draft_id": "D2", "batch_id": "B"})
+        assert status == 409 and blocked["error"] == "take_retired", blocked
+        print(json.dumps({"fixture": "controlled_retirement", "source_take": take["take_id"],
+                          "handoff": issued["receipt"], "retirement": retired["receipt"]},
+                         ensure_ascii=False))
+
+
 if __name__ == "__main__":
     smoke()
+    smoke_controlled()

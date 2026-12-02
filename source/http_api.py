@@ -3,6 +3,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from handoff.drafts import perform_action, prepare_on_signing, read_action, read_draft
 from handoff.history import read_handoff
 from handoff.issue import issue_handoff
 from handoff.retake_review import confirm_retake
@@ -10,7 +11,11 @@ from proof.cues import register_cue
 from proof.history import read_proof
 from proof.issue import issue_proof
 from recording.checkin import register_reading
+from recording.controlled import open_controlled_batch, read_controlled_batch, read_controlled_batch_result
 from recording.progress import get_progress
+from recording.retirements import (
+    read_retirement, record_draft_outcome, register_draft_claims, retire_take,
+)
 from revision.edits import apply_edit
 from revision.version_reads import read_version
 from source.database import BusinessError, read_transaction, write_transaction
@@ -63,10 +68,41 @@ READ_ROUTES = {
     '/proofs': ('proof_id', _integer, read_proof),
     '/progress': ('batch_id', _identifier, get_progress),
     '/handoffs': ('handoff_id', _integer, read_handoff),
+    '/controlled-batches': ('batch_id', _identifier, read_controlled_batch_result),
+    '/take-retirements': ('request_id', _identifier, read_retirement),
+    '/controlled-handoffs': ('draft_id', _identifier, read_draft),
+    '/controlled-handoff-actions': ('request_id', _identifier, read_action),
 }
 
+ROLE_ROUTES = {
+    'recording': {
+        'GET': {'/manuscripts', '/versions', '/proofs', '/progress', '/handoffs',
+                '/controlled-batches', '/take-retirements'},
+        'POST': {'/manuscripts', '/edits', '/cues', '/proofs', '/readings', '/retakes',
+                 '/handoffs', '/controlled-batches', '/retirement-claims', '/draft-outcomes',
+                 '/take-retirements'},
+    },
+    'signing': {
+        'GET': {'/handoffs', '/controlled-handoffs', '/controlled-handoff-actions'},
+        'POST': {'/controlled-handoffs', '/controlled-handoff-actions'},
+    },
+}
 
-def _dispatch_read(db, target):
+PEER_WRITE_ROUTES = {'/take-retirements', '/controlled-handoffs', '/controlled-handoff-actions'}
+
+
+def _check_role(role, method, path):
+    if role is None:
+        return
+    allowed = ROLE_ROUTES.get(role)
+    if allowed is None:
+        raise BusinessError(400, 'invalid_role')
+    if path not in allowed.get(method, set()):
+        raise BusinessError(404, 'unknown_route')
+
+
+def _dispatch_read(db, target, role=None, peer_url=None):
+    _check_role(role, 'GET', target.path)
     route = READ_ROUTES.get(target.path)
     if route is None:
         raise BusinessError(404, 'unknown_route')
@@ -88,7 +124,8 @@ def _dispatch_read(db, target):
     return 200, read(db, validate(value, field))
 
 
-def _dispatch_write(db, path, body):
+def _dispatch_write(db, path, body, role=None, database_path=None):
+    _check_role(role, 'POST', path)
     if path == '/manuscripts':
         return 201, import_manuscript(
             db, _identifier(body.get('manuscript_id'), 'manuscript_id'),
@@ -119,12 +156,59 @@ def _dispatch_write(db, path, body):
             _integer(body.get('take_id'), 'take_id'),
         )
     if path == '/handoffs':
-        result = issue_handoff(db, _identifier(body.get('batch_id'), 'batch_id'))
+        batch_id = _identifier(body.get('batch_id'), 'batch_id')
+        if read_controlled_batch(db, batch_id):
+            raise BusinessError(409, 'controlled_batch_requires_draft')
+        result = issue_handoff(db, batch_id)
         return (409 if result['status'] == 'pending' else 201), result
+    if path == '/controlled-batches':
+        return 201, open_controlled_batch(
+            db, _identifier(body.get('batch_id'), 'batch_id'),
+            _integer(body.get('proof_id'), 'proof_id'),
+        )
+    if path == '/retirement-claims':
+        return register_draft_claims(
+            db, _identifier(body.get('draft_id'), 'draft_id'),
+            _identifier(body.get('batch_id'), 'batch_id'),
+        )
+    if path == '/draft-outcomes':
+        outcome = body.get('outcome')
+        if outcome not in ('issued', 'cancelled'):
+            raise BusinessError(400, 'invalid_outcome')
+        return record_draft_outcome(
+            db, _identifier(body.get('draft_id'), 'draft_id'),
+            _identifier(body.get('batch_id'), 'batch_id'),
+            _identifier(body.get('request_id'), 'request_id'), outcome,
+        )
     raise BusinessError(404, 'unknown_route')
 
 
-def dispatch_request(db, method, path, body=None):
+def _dispatch_peer_write(database_path, peer_url, path, body, role=None):
+    _check_role(role, 'POST', path)
+    if path == '/take-retirements':
+        return retire_take(
+            database_path, peer_url,
+            _identifier(body.get('request_id'), 'request_id'),
+            _identifier(body.get('batch_id'), 'batch_id'),
+            _integer(body.get('take_id'), 'take_id'),
+        )
+    if path == '/controlled-handoffs':
+        return prepare_on_signing(
+            database_path, peer_url,
+            _identifier(body.get('draft_id'), 'draft_id'),
+            _identifier(body.get('batch_id'), 'batch_id'),
+        )
+    if path == '/controlled-handoff-actions':
+        request_id = _identifier(body.get('request_id'), 'request_id')
+        draft_id = _identifier(body.get('draft_id'), 'draft_id')
+        action = body.get('action')
+        if action not in ('issue', 'cancel'):
+            raise BusinessError(400, 'invalid_action')
+        return perform_action(database_path, peer_url, request_id, draft_id, action)
+    raise BusinessError(404, 'unknown_route')
+
+
+def dispatch_request(db, method, path, body=None, role=None, peer_url=None, database_path=None):
     try:
         target = urlsplit(path)
     except ValueError as exc:
@@ -132,11 +216,11 @@ def dispatch_request(db, method, path, body=None):
     if target.scheme or target.netloc or target.fragment:
         raise BusinessError(400, 'invalid_target')
     if method == 'GET':
-        return _dispatch_read(db, target)
+        return _dispatch_read(db, target, role, peer_url)
     if method == 'POST':
         if target.query or not isinstance(body, dict):
             raise BusinessError(400, 'invalid_request')
-        return _dispatch_write(db, target.path, body)
+        return _dispatch_write(db, target.path, body, role, database_path)
     raise BusinessError(405, 'method_not_allowed')
 
 
@@ -144,7 +228,7 @@ def _reject_constant(value):
     raise ValueError(value)
 
 
-def make_request_handler(database_path):
+def make_request_handler(database_path, role=None, peer_url=None):
     class RequestHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             self._handle('GET')
@@ -175,9 +259,16 @@ def make_request_handler(database_path):
         def _handle(self, method):
             try:
                 body = self._read_json() if method == 'POST' else None
-                transaction = write_transaction if method == 'POST' else read_transaction
-                with transaction(database_path) as db:
-                    status, value = dispatch_request(db, method, self.path, body)
+                target = urlsplit(self.path)
+                if method == 'POST' and not target.query and target.path in PEER_WRITE_ROUTES:
+                    status, value = _dispatch_peer_write(database_path, peer_url, target.path, body, role)
+                else:
+                    transaction = write_transaction if method == 'POST' else read_transaction
+                    with transaction(database_path) as db:
+                        status, value = dispatch_request(
+                            db, method, self.path, body, role=role, peer_url=peer_url,
+                            database_path=database_path,
+                        )
             except BusinessError as exc:
                 status, value = exc.status, {'error': exc.code}
             self._send_json(status, value)

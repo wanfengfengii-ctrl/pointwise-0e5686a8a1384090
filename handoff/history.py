@@ -7,7 +7,7 @@ def initialize_handoffs(db):
     db.execute('''
         CREATE TABLE IF NOT EXISTS handoffs (
             handoff_id INTEGER PRIMARY KEY,
-            batch_id TEXT NOT NULL REFERENCES recording_batches(batch_id),
+            batch_id TEXT NOT NULL,
             snapshot_json TEXT NOT NULL DEFAULT '{}'
         )
     ''')

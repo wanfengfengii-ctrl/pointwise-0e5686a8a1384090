@@ -33,6 +33,10 @@ POST 使用 `Content-Type: application/json` 和 JSON 对象。GET 使用 URL �
 | I7 确认补读 | `POST /retakes`，`batch_id`、`item_id`、`take_id` | 确认一条同批同项且逐字正确的后续实读 |
 | I8 签交件 | `POST /handoffs`，`batch_id` | 齐备时返回 `handoff_id`、固定项和 `receipt`。待补时返回 `status: "pending"` 和 `pending_item_ids` |
 | I8 领交件 | `GET /handoffs?handoff_id=...` | 返回原签交件及逐项采用凭据 |
+| 受控批 | `POST /controlled-batches` | 见 TAKE_RETIREMENT.md；首读前固定校样 |
+| 撤用 | `POST /take-retirements` | 见 TAKE_RETIREMENT.md；按实读任次申请撤用 |
+
+涉及撤用与受控签单的办理见 `TAKE_RETIREMENT.md`。`STUDIO_ROLE` 为 `recording` 或 `signing` 时，服务的 `POST /handoffs` 仍是普通签交；受控批在录音台上走普通 `POST /handoffs` 返回 409。
 
 正文间隙从 0 开始，空正文有间隙 0。初稿同一间隙的断点按声明先后排列。删节后每个原断点仍可引用，原先后保持。补写发生在所选断点之后，同位而排在它之后的断点随插文移到后面。校样编排沿稿版读位和断点先后，每个断点的提示按整数任次升序。再次签发历史稿版使用该版的正文和关系，以及新签发时已受理的提示。先前签出的校样按原号领取。
 

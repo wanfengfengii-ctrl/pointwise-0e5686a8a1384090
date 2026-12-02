@@ -1,5 +1,6 @@
 from proof.history import read_proof
 from recording.batches import bind_batch, read_batch
+from recording.controlled import controlled_proof
 from recording.takes import append_take
 from source.database import BusinessError
 
@@ -9,7 +10,7 @@ def register_reading(db, batch_id, proof_id, item_id, text):
     if batch is not None and batch['proof_id'] != proof_id:
         raise BusinessError(409, 'batch_proof_conflict')
 
-    proof = read_proof(db, proof_id)
+    proof = controlled_proof(db, batch_id) or read_proof(db, proof_id)
     if not any(item['item_id'] == item_id for item in proof['items']):
         raise BusinessError(422, 'foreign_item')
     if batch is None:

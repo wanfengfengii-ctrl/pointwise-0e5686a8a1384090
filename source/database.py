@@ -10,7 +10,7 @@ class BusinessError(Exception):
 
 
 def open_database(path):
-    connection = sqlite3.connect(path, timeout=10, isolation_level=None)
+    connection = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
     try:
         connection.row_factory = sqlite3.Row
         connection.execute('PRAGMA foreign_keys = ON')

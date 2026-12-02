@@ -1,11 +1,15 @@
 import argparse
+import os
 from http.server import ThreadingHTTPServer
 
+from handoff.drafts import initialize_controlled_drafts
 from handoff.history import initialize_handoffs
 from handoff.retake_review import initialize_retake_reviews
 from proof.cues import initialize_cues
 from proof.history import initialize_proofs
 from recording.batches import initialize_batches
+from recording.controlled import initialize_controlled_batches
+from recording.retirements import initialize_controlled_recording
 from recording.takes import initialize_takes
 from revision.breakpoint_lookup import initialize_breakpoint_relations
 from revision.versions import initialize_versions
@@ -16,29 +20,38 @@ from source.intake import initialize_manuscripts
 from source.segments import initialize_segments
 
 
-def initialize_database(database_path):
+ROLES = {'recording', 'signing'}
+
+
+def initialize_database(database_path, role=None):
+    initializers = [
+        initialize_manuscripts,
+        initialize_segments,
+        initialize_original_breakpoints,
+        initialize_versions,
+        initialize_breakpoint_relations,
+        initialize_cues,
+        initialize_proofs,
+        initialize_batches,
+        initialize_takes,
+        initialize_retake_reviews,
+        initialize_handoffs,
+        initialize_controlled_batches,
+        initialize_controlled_recording,
+        initialize_controlled_drafts,
+    ]
     with write_transaction(database_path) as db:
-        for initialize in (
-            initialize_manuscripts,
-            initialize_segments,
-            initialize_original_breakpoints,
-            initialize_versions,
-            initialize_breakpoint_relations,
-            initialize_cues,
-            initialize_proofs,
-            initialize_batches,
-            initialize_takes,
-            initialize_retake_reviews,
-            initialize_handoffs,
-        ):
+        for initialize in initializers:
             initialize(db)
 
 
-def create_server(database_path, port, host='127.0.0.1'):
+def create_server(database_path, port, host='127.0.0.1', role=None, peer_url=None):
     if host != '127.0.0.1':
         raise ValueError('service host must be 127.0.0.1')
-    initialize_database(database_path)
-    handler = make_request_handler(database_path)
+    if role not in ROLES and role is not None:
+        raise ValueError('unknown desk role')
+    initialize_database(database_path, role)
+    handler = make_request_handler(database_path, role=role, peer_url=peer_url)
 
     class ReadyHandler(handler):
         def do_GET(self):
@@ -58,7 +71,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error('--port must be between 0 and 65535')
-    with create_server(args.db, args.port, args.host) as server:
+    role = os.environ.get('STUDIO_ROLE')
+    if role not in ROLES:
+        role = None
+    peer_url = os.environ.get('STUDIO_PEER_URL')
+    with create_server(args.db, args.port, args.host, role=role, peer_url=peer_url) as server:
         host, port = server.server_address
         print(f'Listening on http://{host}:{port}', flush=True)
         try:

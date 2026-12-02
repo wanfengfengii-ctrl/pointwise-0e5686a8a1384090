@@ -12,8 +12,11 @@
 | 签交台 | `POST /controlled-handoffs` | `draft_id`、`batch_id` |
 | 签交台 | `POST /controlled-handoff-actions` | `request_id`、`draft_id`、`action`，其中 `action` 为 `issue` 或 `cancel` |
 | 录音台 | `POST /take-retirements` | `request_id`、`batch_id`、`take_id` |
+| 录音台 | `POST /draft-outcomes` | `request_id`、`draft_id`、`batch_id`、`outcome`（`issued` 或 `cancelled`） |
 
 受控批在首读前建立并固定校样。同号同校样可复领建立结果，已开始的普通批或换校样请求返回 409。实读和补读确认沿用原入口与核对规则。录音台的 `GET /progress?batch_id=...` 对受控批保留原核对结果，另在 `takes` 中列出所有实读原记录和各自的 `retirement_status`。状态使用 `active`、`pending` 或 `retired`。撤用保留原首读、原文字和原确认补读记录，后来的同文实读仍以自己的任次和原核对资格办理。
+
+`/draft-outcomes` 只用于把签交台已经成立的签发或取消结局补送到录音台。录音台也接受同参重投的签单办理，并在结清核对时向签交台查回已有结局。
 
 备妥返回 `status` 为 `prepared`，列 `draft_id`、`batch_id`、`proof_id`、`items` 和 `receipt`。`items` 沿用普通交件的采用记录和校样项次序。依原核对尚欠合格实读时，按普通签交的欠项格式返回 409。已撤用的任次不能支持新备单，返回 409。涉及尚待核清撤用的任次时，新备单可返回 202。无涉签单照办。
 
